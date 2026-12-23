@@ -1,0 +1,79 @@
+root@rikkei-lab:~/ex03# systemd-run -q --unit=webapp --working-directory=/root/ex03 python3 app.py 8080 webapp
+root@rikkei-lab:~/ex03# mkdir -p /etc/nginx/ssl && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=secure.example.com' -addext 'subjectAltName=DNS:secure.example.com' -keyout /etc/nginx/ssl/server.key -out /etc/nginx/ssl/server.crt 2>/dev/null && chmod 600 /etc/nginx/ssl/server.key && ls -l /etc/nginx/ssl/   # lab: self-signed cert at the paths of the exercise
+total 8
+-rw-r--r--. 1 root root 1180 Dec 23 15:31 server.crt
+-rw-------. 1 root root 1704 Dec 23 15:31 server.key
+root@rikkei-lab:~/ex03# cp secure.example.com.before.conf /etc/nginx/sites-available/secure.example.com && ln -s /etc/nginx/sites-available/secure.example.com /etc/nginx/sites-enabled/ && nginx -t 2>&1 | tail -1 && systemctl reload nginx && sleep 1
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+kaisento@fedora:~$ docker cp rikkei-lab-s12:/etc/nginx/ssl/server.crt /tmp/server.crt && docker cp /tmp/server.crt s11-client:/root/server.crt && echo 'client trusts the lab certificate'
+client trusts the lab certificate
+root@client:~# curl -sI --cacert server.crt https://secure.example.com/   # BEFORE: no security headers
+HTTP/1.1 200 OK
+Server: nginx/1.24.0 (Ubuntu)
+Date: Wed, 23 Dec 2026 15:31:20 GMT
+Content-Type: application/json
+Content-Length: 192
+Connection: keep-alive
+
+root@rikkei-lab:~/ex03# cat snippets/security-headers.conf
+# /etc/nginx/snippets/security-headers.conf
+# "always" = also send on error responses (404, 500, 502...), not only on 200/3xx.
+add_header X-Frame-Options "SAMEORIGIN" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+root@rikkei-lab:~/ex03# cp snippets/security-headers.conf /etc/nginx/snippets/ && cp secure.example.com.conf /etc/nginx/sites-available/secure.example.com && nginx -t && systemctl reload nginx && sleep 1 && echo reloaded
+nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+reloaded
+root@client:~# curl -I --cacert server.crt https://secure.example.com/ 2>/dev/null
+HTTP/1.1 200 OK
+Server: nginx/1.24.0 (Ubuntu)
+Date: Wed, 23 Dec 2026 15:31:21 GMT
+Content-Type: application/json
+Content-Length: 221
+Connection: keep-alive
+X-Frame-Options: SAMEORIGIN
+X-Content-Type-Options: nosniff
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+
+root@client:~# curl -sI --cacert server.crt https://secure.example.com/static/app.js | grep -iE '^(HTTP|x-frame|x-content|strict|cache-control)'
+HTTP/1.1 200 OK
+Cache-Control: public, max-age=86400
+X-Frame-Options: SAMEORIGIN
+X-Content-Type-Options: nosniff
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+root@client:~# curl -sI http://secure.example.com/products | grep -iE '^(HTTP|location|strict)'   # HTTP only redirects; HSTS is sent over HTTPS
+HTTP/1.1 301 Moved Permanently
+Location: https://secure.example.com/products
+root@rikkei-lab:~/ex03# systemctl stop webapp   # backend down: error page must still carry the headers (always)
+root@client:~# curl -sI --cacert server.crt https://secure.example.com/ | grep -iE '^(HTTP|x-frame|x-content|strict)'
+HTTP/1.1 502 Bad Gateway
+X-Frame-Options: SAMEORIGIN
+X-Content-Type-Options: nosniff
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+root@rikkei-lab:~/ex03# systemd-run -q --unit=webapp2 --working-directory=/root/ex03 python3 app.py 8080 webapp; sleep 1
+root@rikkei-lab:~/ex03# grep -n -E 'add_header|include' demo/inheritance-trap.conf
+1:# DEMO ONLY: /static/ has its own add_header and forgets the snippet -> security headers disappear there
+20:    include snippets/security-headers.conf;
+32:        add_header Cache-Control "public, max-age=86400";   # no include here: the trap
+root@rikkei-lab:~/ex03# cp demo/inheritance-trap.conf /etc/nginx/sites-available/secure.example.com && nginx -t 2>&1 | tail -1 && systemctl reload nginx && sleep 1
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+root@client:~# for p in / /static/app.js; do echo "== $p"; curl -sI --cacert server.crt https://secure.example.com$p | grep -iE '^(x-frame|x-content|strict|cache-control)'; done
+== /
+X-Frame-Options: SAMEORIGIN
+X-Content-Type-Options: nosniff
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+== /static/app.js
+Cache-Control: public, max-age=86400
+root@rikkei-lab:~/ex03# cp secure.example.com.conf /etc/nginx/sites-available/secure.example.com && nginx -t 2>&1 | tail -1 && systemctl reload nginx && sleep 1   # fixed: snippet included again in /static/
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+root@client:~# for p in / /static/app.js; do echo "== $p"; curl -sI --cacert server.crt https://secure.example.com$p | grep -iE '^(x-frame|x-content|strict|cache-control)'; done
+== /
+X-Frame-Options: SAMEORIGIN
+X-Content-Type-Options: nosniff
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+== /static/app.js
+Cache-Control: public, max-age=86400
+X-Frame-Options: SAMEORIGIN
+X-Content-Type-Options: nosniff
+Strict-Transport-Security: max-age=31536000; includeSubDomains
